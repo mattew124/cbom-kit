@@ -60,8 +60,8 @@ Pin one version in one file, `cbom/kit.ref`: a commit SHA, then a comment with t
 ```make
 cbom: ## Write cbom/cbom.cdx.json, check it and gate (cbom-kit, pinned in cbom/kit.ref)
 	@sha=$$(sed -n 's/^\([0-9a-f]\{40\}\).*/\1/p' cbom/kit.ref); \
-	[ "$$(git -C .dev/cbom-kit rev-parse HEAD 2>/dev/null)" = "$$sha" ] || { rm -rf .dev/cbom-kit; \
-	  git clone -q https://github.com/mattew124/cbom-kit .dev/cbom-kit && git -C .dev/cbom-kit checkout -q --detach "$$sha"; }
+	[ -d .dev/cbom-kit/.git ] || git clone -q https://github.com/mattew124/cbom-kit .dev/cbom-kit; \
+	[ "$$(git -C .dev/cbom-kit rev-parse HEAD)" = "$$sha" ] || { git -C .dev/cbom-kit fetch -q origin && git -C .dev/cbom-kit checkout -q --detach "$$sha"; }
 	.dev/cbom-kit/run.sh
 ```
 
