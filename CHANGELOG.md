@@ -4,6 +4,8 @@ Versions are `vMAJOR.MINOR.PATCH`; `VERSION` and the top entry here must agree (
 
 ## Unreleased
 
+- README: the adopting Makefile snippet fetches and checks out the pinned commit instead of deleting and re-cloning.
+
 ## 0.1.0
 
 First release, extracted from the GarageBooks project's `tools/cbom`.
