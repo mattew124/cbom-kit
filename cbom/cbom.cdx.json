@@ -1,0 +1,116 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.7",
+  "serialNumber": "urn:uuid:c64e0e01-f749-80cc-a260-6f2932561abd",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "application",
+      "bom-ref": "application",
+      "name": "cbom-kit"
+    },
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "name": "cbom-kit",
+          "version": "0.1.0"
+        },
+        {
+          "type": "application",
+          "name": "codeql",
+          "version": "2.27.7"
+        }
+      ]
+    },
+    "properties": [
+      {
+        "name": "cbom:kind",
+        "value": "capability"
+      },
+      {
+        "name": "cbom:scope",
+        "value": "What this software and its dependencies can do cryptographically, from source analysis and reviewed declarations. It is not a record of what a running system negotiates."
+      }
+    ]
+  },
+  "components": [
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "decl:content-identity",
+      "name": "SHA-256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "parameterSetIdentifier": "256"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "cbom.py",
+            "line": 423
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "cbom:basis",
+          "value": "declared"
+        },
+        {
+          "name": "cbom:provided-by",
+          "value": "application"
+        },
+        {
+          "name": "cbom:purpose",
+          "value": "Identifies content, not secrets: the serial number of a CBOM and the keys of accepted findings are derived from SHA-256 of the content."
+        },
+        {
+          "name": "cbom:use",
+          "value": "identity"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "det:116778b24f15",
+      "name": "SHA-256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "cbom.py",
+            "line": 172
+          },
+          {
+            "location": "cbom.py",
+            "line": 425
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "cbom:basis",
+          "value": "detected"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "application",
+      "dependsOn": [
+        "decl:content-identity",
+        "det:116778b24f15"
+      ]
+    }
+  ]
+}

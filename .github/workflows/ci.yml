@@ -1,0 +1,68 @@
+# What `make check` runs, on GitHub's free runners: lint, the tests on the two supported Pythons, the secret scan,
+# and the kit run on itself through its own reusable workflow.
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check .
+      - run: shellcheck run.sh scripts/*.sh hooks/pre-commit
+
+  test:
+    name: test (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # The supported range: 3.15 is current, 3.13 is what Debian 13 ships. Nothing older is promised.
+        python: ["3.13", "3.15"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+          allow-prereleases: true
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q tests
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # gitleaks pinned to a release by digest, run from its container (its own GitHub Action needs a licence key
+      # for organisations and is not used).
+      - run: scripts/secrets.sh history
+      - run: scripts/secrets.sh tree
+
+  # The kit on its own code, through the workflow other repositories call.
+  cbom:
+    uses: ./.github/workflows/cbom.yml
+    with:
+      kit-path: .
+    permissions:
+      contents: read
+      packages: read

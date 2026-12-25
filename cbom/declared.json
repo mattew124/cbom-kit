@@ -1,0 +1,25 @@
+{
+  "comment": "Reviewed declarations for the kit's own cryptography. See README.md.",
+  "assets": [
+    {
+      "id": "content-identity",
+      "name": "SHA-256",
+      "primitive": "hash",
+      "bits": 256,
+      "purpose": "Identifies content, not secrets: the serial number of a CBOM and the keys of accepted findings are derived from SHA-256 of the content.",
+      "use": "identity",
+      "sources": [
+        {
+          "file": "cbom.py",
+          "contains": "def content_uuid",
+          "covers": [
+            "hashlib",
+            "uuid"
+          ]
+        }
+      ]
+    }
+  ],
+  "annotations": [],
+  "dependencies": []
+}

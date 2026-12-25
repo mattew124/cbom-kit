@@ -1,0 +1,29 @@
+{
+  "name": "cbom-kit",
+  "source": {
+    "include": [
+      "cbom.py"
+    ],
+    "exclude": []
+  },
+  "requirements": [],
+  "declared": "cbom/declared.json",
+  "baseline": "cbom/baseline.json",
+  "output": "cbom/cbom.cdx.json",
+  "codeql": {
+    "language": "python",
+    "bundle": "codeql-bundle-v2.27.7",
+    "queries": [
+      "codeql/python-queries:experimental/cryptography/inventory/new_models",
+      "codeql/python-queries:Security/CWE-327",
+      "codeql/python-queries:Security/CWE-326"
+    ]
+  },
+  "tools": {
+    "codeql": "2.27.7"
+  },
+  "tripwire": {
+    "reviewed": []
+  },
+  "root": ".."
+}

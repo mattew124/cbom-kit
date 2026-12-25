@@ -1,0 +1,152 @@
+# Reusable workflow: builds, checks and gates a project's CBOM with the pinned cbom-kit, and uploads the result as
+# the artifact "cbom". Call it from the project:
+#
+#   jobs:
+#     cbom:
+#       uses: mattew124/cbom-kit/.github/workflows/cbom.yml@<sha>   # v0.1.0
+#
+# Which kit version runs is the line in the project's cbom/kit.ref (a commit SHA, then a comment with the version), the
+# same line `make cbom` uses locally, so a laptop and CI always run the same code. Attesting the file and attaching it to
+# a release stay with the caller, which knows its own image and release. Only standard GitHub runners are used.
+name: CBOM
+on:
+  workflow_call:
+    inputs:
+      config:
+        description: The project's config file
+        type: string
+        default: cbom/config.json
+      kit-path:
+        description: A directory holding the kit, instead of fetching the version in cbom/kit.ref (the kit's own CI)
+        type: string
+        default: ""
+      image:
+        description: An image to scan as well. Pulled if it is not built here. Empty means source only
+        type: string
+        default: ""
+      build-image:
+        description: Build the Dockerfile at the root as `image` instead of pulling it
+        type: boolean
+        default: false
+      registry:
+        description: A registry to log in to (with the workflow token) before pulling the image
+        type: string
+        default: ""
+      python-version:
+        type: string
+        default: "3.13"
+      check:
+        description: Fail when the committed CBOM is out of date (otherwise it is rewritten and uploaded)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  CYCLONEDX_CLI_VERSION: v0.33.1
+  CYCLONEDX_CLI_SHA256: bfc8b2538da86fe239bc53658bbb63c1c8c510a293c1e6891aa5bea5d3c58746   # cyclonedx-linux-x64
+
+jobs:
+  cbom:
+    name: Generate, check and gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python-version }}
+          allow-prereleases: true
+
+      - name: Pick the kit version
+        id: kit
+        env:
+          KIT_PATH: ${{ inputs.kit-path }}
+        run: |
+          if [ -n "$KIT_PATH" ]; then
+            echo "path=$GITHUB_WORKSPACE/$KIT_PATH" >> "$GITHUB_OUTPUT"
+          else
+            ref="$(sed -n 's/^\([0-9a-f]\{40\}\)\( .*\)\{0,1\}$/\1/p' cbom/kit.ref | head -n1)"
+            [ -n "$ref" ] || { echo "cbom/kit.ref must hold a 40-character commit SHA" >&2; exit 1; }
+            echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.kit.outputs.ref != ''
+        with:
+          repository: mattew124/cbom-kit
+          ref: ${{ steps.kit.outputs.ref }}
+          path: .cbom-kit
+          persist-credentials: false
+      - name: Where the kit is
+        id: where
+        env:
+          PICKED: ${{ steps.kit.outputs.path }}
+        run: echo "dir=${PICKED:-$GITHUB_WORKSPACE/.cbom-kit}" >> "$GITHUB_OUTPUT"
+
+      - name: Install cyclonedx-cli (checksum verified)
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/cyclonedx" \
+            "https://github.com/CycloneDX/cyclonedx-cli/releases/download/${CYCLONEDX_CLI_VERSION}/cyclonedx-linux-x64"
+          echo "${CYCLONEDX_CLI_SHA256}  $RUNNER_TEMP/cyclonedx" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/cyclonedx"
+          echo "CYCLONEDX_CLI=$RUNNER_TEMP/cyclonedx" >> "$GITHUB_ENV"
+
+      # The bundle the project's config names, checked against the checksum GitHub publishes with it.
+      - name: Install the CodeQL bundle (checksum verified)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONFIG: ${{ inputs.config }}
+          KIT: ${{ steps.where.outputs.dir }}
+        run: |
+          bundle="$(python3 -I "$KIT/cbom.py" config-get --config "$CONFIG" codeql.bundle)"
+          mkdir "$RUNNER_TEMP/codeql-dl"
+          gh release download "$bundle" -R github/codeql-action -p codeql-bundle-linux64.tar.zst \
+            -p codeql-bundle-linux64.tar.zst.checksum.txt -D "$RUNNER_TEMP/codeql-dl"
+          (cd "$RUNNER_TEMP/codeql-dl" && sha256sum -c codeql-bundle-linux64.tar.zst.checksum.txt)
+          tar --zstd -xf "$RUNNER_TEMP/codeql-dl/codeql-bundle-linux64.tar.zst" -C "$RUNNER_TEMP"
+          echo "CODEQL=$RUNNER_TEMP/codeql/codeql" >> "$GITHUB_ENV"
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: inputs.registry != ''
+        with:
+          registry: ${{ inputs.registry }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Get the image
+        if: inputs.image != ''
+        env:
+          IMAGE: ${{ inputs.image }}
+          BUILD: ${{ inputs.build-image }}
+        run: |
+          if [ "$BUILD" = true ]; then docker build -t "$IMAGE" .; else docker pull "$IMAGE"; fi
+
+      - name: Generate, check and gate
+        env:
+          CONFIG: ${{ inputs.config }}
+          KIT: ${{ steps.where.outputs.dir }}
+          IMAGE: ${{ inputs.image }}
+          CHECK: ${{ inputs.check }}
+        run: |
+          args=(--config "$CONFIG")
+          [ "$CHECK" != true ] || args+=(--check)
+          [ -z "$IMAGE" ] || args+=(--image "$IMAGE")
+          "$KIT/run.sh" "${args[@]}"
+          mkdir -p cbom-out
+          cp "$(python3 -I "$KIT/cbom.py" config-get --config "$CONFIG" output)" cbom-out/cbom-source.cdx.json
+          [ -z "$IMAGE" ] || cp .dev/cbom/cbom-image.cdx.json cbom-out/cbom-image.cdx.json
+          for f in cbom-out/*.cdx.json; do
+            jq -r --arg f "$f" '"\($f): \([.components[] | select(.type == "cryptographic-asset")] | length) cryptographic assets"' "$f"
+          done >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cbom
+          path: cbom-out/*.cdx.json
+          retention-days: 90
+          if-no-files-found: error
