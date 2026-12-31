@@ -67,7 +67,7 @@ if [ -n "$image" ]; then
     --image-scan "$work/image-fold.json" --image-probe "$work/probe.json"
 fi
 
-# The check and the gate both run, and both are reported, so one run shows everything to fix.
+# The check, the gate and the comparison all run, and all are reported, so one run shows everything to fix.
 status=0
 python3 -I "$tool" check --config "$config" --sarif "$work/codeql.sarif" || status=1
 if [ "$update" = 1 ]; then
@@ -84,11 +84,14 @@ else
   echo "cbom: note: cyclonedx-cli not found, schema check skipped" >&2
 fi
 
-[ "$status" = 0 ] || { echo "cbom: not clean (see the FAIL and new lines above)" >&2; exit 1; }
-
 if [ "$check" = 1 ]; then
   python3 -I "$tool" compare --config "$config" --fresh "$fresh" --lines-from "$work/cbom-lines.cdx.json" >"$work/compare.txt" ||
-    { echo "cbom: $committed is out of date; run it and commit the result" >&2; cat "$work/compare.txt" >&2; exit 1; }
+    { status=1; echo "cbom: $committed is out of date; run it and commit the result" >&2; cat "$work/compare.txt" >&2; }
+fi
+
+[ "$status" = 0 ] || { echo "cbom: not clean (see the lines above)" >&2; exit 1; }
+
+if [ "$check" = 1 ]; then
   echo "cbom: $committed is current"
 else
   cp "$fresh" "$committed"

@@ -96,6 +96,16 @@ def test_check_passes_when_code_moves_and_names_the_statement_when_it_changes(tm
     assert "@@" not in out.stderr
 
 
+def test_check_names_the_changed_statement_even_when_a_declaration_fails_as_well(tmp_path):
+    p = project(tmp_path, code="import hashlib\nDIGEST = hashlib.sha256(b'x')\n", declared={
+        "assets": [{"id": "d", "name": "SHA-256", "primitive": "hash", "bits": 256, "purpose": "x",
+                    "sources": [{"file": "app.py", "contains": "hashlib.sha256(", "covers": ["hashlib"]}]}], "annotations": [], "dependencies": []})
+    assert run(p).returncode == 0
+    (p / "app.py").write_text("import hashlib\nDIGEST = hashlib.sha512(b'x')\n")
+    out = run(p, "--check")
+    assert out.returncode == 1 and "no longer contains" in out.stdout and "removed  SHA-256 in app.py, <module>" in out.stderr
+
+
 @pytest.mark.skipif(shutil.which("shellcheck") is None, reason="shellcheck not installed")
 def test_shellcheck_is_clean():
     for script in ("run.sh", "scripts/ship.sh", "hooks/pre-commit"):
