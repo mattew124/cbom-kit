@@ -14,6 +14,7 @@ Versions are `vMAJOR.MINOR.PATCH`; `VERSION` and the top entry here must agree (
 - A declaration whose text is in several statements fails the check, which lists them; before, the first one was used silently. Settle it with a longer text, `"scope"` or `"every": true`. Text is matched without regard to white space, and never in a comment.
 - An annotation applies to the statement it names, not to every use of that algorithm in the file.
 - A cipher and its mode or padding are matched within one statement, not one line, so a wrapped call keeps its mode, and two ciphers in one statement keep their own.
+- The kit's own pre-commit secret scan works in a git worktree; it scanned nothing there and passed.
 
 - README: the adopting Makefile snippet fetches and checks out the pinned commit instead of deleting and re-cloning.
 
