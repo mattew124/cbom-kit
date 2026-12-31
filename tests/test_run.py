@@ -47,7 +47,7 @@ def test_the_version_is_printed_and_recorded_as_the_tool(tmp_path):
     version = (ROOT / "VERSION").read_text().strip()
     assert version in subprocess.run([str(ROOT / "run.sh"), "--version"], capture_output=True, text=True, check=False).stdout
     p = project(tmp_path, declared={"assets": [{"id": "d", "name": "SHA-256", "primitive": "hash", "bits": 256,
-                                                  "purpose": "x", "sources": [{"file": "app.py", "contains": "hashlib", "covers": ["hashlib"]}]}],
+                                                  "purpose": "x", "sources": [{"file": "app.py", "contains": "import hashlib", "covers": ["hashlib"]}]}],
                                     "annotations": [], "dependencies": []})
     assert run(p).returncode == 0
     bom = json.loads((p / "cbom" / "cbom.cdx.json").read_text())
@@ -69,13 +69,31 @@ def test_the_check_and_the_gate_are_both_reported_in_one_run(tmp_path):
 
 def test_check_fails_when_the_committed_cbom_is_out_of_date_and_passes_once_written(tmp_path):
     p = project(tmp_path, declared={"assets": [{"id": "d", "name": "SHA-256", "primitive": "hash", "bits": 256, "purpose": "x",
-                                                  "sources": [{"file": "app.py", "contains": "hashlib", "covers": ["hashlib"]}]}],
+                                                  "sources": [{"file": "app.py", "contains": "import hashlib", "covers": ["hashlib"]}]}],
                                     "annotations": [], "dependencies": []})
     (p / "app.py").write_text("import hashlib\nDIGEST = hashlib.sha256(b'x')\n")
     (p / "cbom" / "cbom.cdx.json").write_text("{}\n")
     assert run(p, "--check").returncode == 1
     assert run(p).returncode == 0
     assert run(p, "--check").returncode == 0
+
+
+def test_check_passes_when_code_moves_and_names_the_statement_when_it_changes(tmp_path):
+    p = project(tmp_path, code="import hashlib\n\n\ndef key(x):\n    return hashlib.sha256(x)\n", declared={
+        "assets": [{"id": "d", "name": "SHA-256", "primitive": "hash", "bits": 256, "purpose": "x",
+                    "sources": [{"file": "app.py", "contains": "hashlib.sha256(", "covers": ["hashlib"]}]}], "annotations": [], "dependencies": []})
+    assert run(p).returncode == 0
+    committed = (p / "cbom" / "cbom.cdx.json").read_text()
+    assert '"line"' not in committed
+    (p / "app.py").write_text("# moved down\nimport hashlib\n\nN = 1\n\n\ndef key(x):\n    return hashlib.sha256(\n        x)\n")
+    assert run(p, "--check").returncode == 0
+    with_lines = json.loads((p / ".dev" / "cbom" / "cbom-lines.cdx.json").read_text())
+    assert with_lines["components"][0]["evidence"]["occurrences"][0]["line"] == 8
+    (p / "app.py").write_text("import hashlib\n\n\ndef key(x, y):\n    return hashlib.sha256(x + y)\n")
+    out = run(p, "--check")
+    assert out.returncode == 1 and (p / "cbom" / "cbom.cdx.json").read_text() == committed
+    assert "changed  SHA-256 in app.py, key" in out.stderr and "line 5: return hashlib.sha256(x + y)" in out.stderr
+    assert "@@" not in out.stderr
 
 
 @pytest.mark.skipif(shutil.which("shellcheck") is None, reason="shellcheck not installed")

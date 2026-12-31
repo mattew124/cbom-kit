@@ -99,10 +99,11 @@ def test_a_cipher_with_its_mode_and_padding_on_one_line_is_one_asset(project):
 
 
 def test_one_algorithm_found_in_two_places_is_one_asset_with_both_places(project):
+    (project / "app" / "other.py").write_text("def f(x):\n    return hashlib.sha256(x)\n", encoding="utf-8")
     bom = build(project, result("hash-algorithms", "app/mod.py", 5, "Use of algorithm SHA256"),
-                result("hash-algorithms", "app/other.py", 9, "Use of algorithm SHA256"))
-    places = [(o["location"], o["line"]) for o in named(bom)["SHA-256"]["evidence"]["occurrences"]]
-    assert places == [("app/mod.py", 5), ("app/other.py", 9)]
+                result("hash-algorithms", "app/other.py", 2, "Use of algorithm SHA256"))
+    places = [(o["location"], o["symbol"]) for o in named(bom)["SHA-256"]["evidence"]["occurrences"]]
+    assert places == [("app/mod.py", "<module>"), ("app/other.py", "f")]
 
 
 def test_results_outside_the_source_include_list_are_ignored(project):
@@ -145,7 +146,7 @@ def test_an_annotation_says_what_a_detected_occurrence_is_for(project):
     declared["annotations"] = [{"file": "app/mod.py", "name": "MD5", "contains": "hashlib.md5", "purpose": "cache key"}]
     save_declared(project, declared)
     bom = build(project, result("hash-algorithms", "app/mod.py", 5, "Use of algorithm MD5"))
-    assert named(bom)["MD5"]["evidence"]["occurrences"][0]["additionalContext"] == "cache key"
+    assert named(bom)["MD5"]["evidence"]["occurrences"][0]["additionalContext"] == "DIGEST = hashlib.md5(): cache key"
 
 
 # ---- the checks ------------------------------------------------------------------------------------------------------

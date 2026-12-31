@@ -2,7 +2,7 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.7",
-  "serialNumber": "urn:uuid:c64e0e01-f749-80cc-a260-6f2932561abd",
+  "serialNumber": "urn:uuid:2adab71b-e509-8b65-b48f-b32c4bb30c80",
   "version": 1,
   "metadata": {
     "component": {
@@ -15,7 +15,7 @@
         {
           "type": "application",
           "name": "cbom-kit",
-          "version": "0.1.0"
+          "version": "0.2.0"
         },
         {
           "type": "application",
@@ -50,8 +50,10 @@
       "evidence": {
         "occurrences": [
           {
+            "bom-ref": "decl:content-identity@cbom.py#<module>:aac33185df9e:1",
             "location": "cbom.py",
-            "line": 423
+            "symbol": "<module>",
+            "additionalContext": "def content_uuid"
           }
         ]
       },
@@ -87,12 +89,22 @@
       "evidence": {
         "occurrences": [
           {
+            "bom-ref": "det:116778b24f15@cbom.py#content_uuid:652480f0dd1c:1",
             "location": "cbom.py",
-            "line": 172
+            "symbol": "content_uuid",
+            "additionalContext": "n = int.from_bytes(), hashlib.sha256().digest(), text.encode()"
           },
           {
+            "bom-ref": "det:116778b24f15@cbom.py#ref_for:5c3f4a8bf05d:1",
             "location": "cbom.py",
-            "line": 425
+            "symbol": "ref_for",
+            "additionalContext": "return hashlib.sha256().hexdigest(), key.encode()"
+          },
+          {
+            "bom-ref": "det:116778b24f15@statements.py#digest:47f4d62750a0:1",
+            "location": "statements.py",
+            "symbol": "digest",
+            "additionalContext": "return hashlib.sha256().hexdigest(), text.encode()"
           }
         ]
       },

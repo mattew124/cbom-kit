@@ -4,7 +4,8 @@
 Nothing in this file is specific to one project: a project supplies a config file, a file of reviewed
 declarations and a baseline of accepted findings (see README.md). Standard library only.
 
-    cbom.py build    --config C --sarif S [--image-scan F] [--image-probe F] [--output O]
+    cbom.py build    --config C --sarif S [--image-scan F] [--image-probe F] [--output O] [--lines]
+    cbom.py compare  --config C --fresh F [--lines-from L]    say which uses differ from the committed CBOM
     cbom.py check    --config C [--sarif S]      declarations still match the code; nothing undeclared
     cbom.py gate     --config C --sarif S [--update-baseline]
     cbom.py validate --file F                    schema check with cyclonedx-cli
@@ -12,7 +13,7 @@ declarations and a baseline of accepted findings (see README.md). Standard libra
     cbom.py config-get --config C KEY            print one config value (for run.sh)
 
 What goes in, and how each part is labelled (`cbom:basis`):
-  detected   algorithms a code scanner (CodeQL's cryptography inventory queries) found at a file and line;
+  detected   algorithms a code scanner (CodeQL's cryptography inventory queries) found, with the statement each is in;
   declared   what no scanner sees (JWT signing, random numbers, TLS clients, the platform), written down in a
              reviewed file with, for every entry, the source it refers to. `check` fails when that source is gone,
              and when the code uses a cryptographic module no entry or detection accounts for;
@@ -29,6 +30,9 @@ import subprocess  # nosec B404 - runs cyclonedx-cli only
 import sys
 import uuid
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))    # `python3 -I` leaves the script's own directory out
+import statements  # noqa: E402
 
 SPEC = "1.7"
 SCHEMA = "http://cyclonedx.org/schema/bom-1.7.schema.json"
@@ -54,6 +58,7 @@ def load_config(path):
                           "calls": defaults["calls"] + [c for c in mine.get("calls", []) if c not in defaults["calls"]],
                           "detected_covers": mine.get("detected_covers", defaults["detected_covers"]),
                           "reviewed": mine.get("reviewed", [])}
+    config["_code"] = statements.Code(config["_root"])
     return config
 
 
@@ -62,13 +67,15 @@ def project_path(config, key):
 
 
 def read_sarif(path):
-    """-> [(rule, file, line, message)] for every result of every run."""
+    """-> [(rule, file, (line, column or None), message)] for every result of every run."""
     out = []
     for run in load_json(path).get("runs", []):
         for result in run.get("results", []):
             loc = result["locations"][0]["physicalLocation"]
             uri = loc["artifactLocation"]["uri"]
-            out.append((result["ruleId"], uri, loc.get("region", {}).get("startLine", 0), result["message"]["text"]))
+            region = loc.get("region", {})
+            column = region["startColumn"] - 1 if "startColumn" in region else None
+            out.append((result["ruleId"], uri, (region.get("startLine", 1), column), result["message"]["text"]))
     return out
 
 
@@ -120,16 +127,26 @@ def message_algorithm(message):
 
 
 def group_detections(results, config):
-    """Scanner results in scope -> {(file, line): {kind: [value, ...]}} (one cipher with its mode and padding at a line)."""
+    """Scanner results in scope -> {statement: {kind: [(value, bits, path in the statement), ...]}}."""
     where = {}
-    for rule, file, line, message in results:
+    for rule, file, (line, column), message in results:
         if INVENTORY_MARK not in rule or not in_scope(config, file):
             continue
         kind = rule.split(INVENTORY_MARK)[1]
         name, bits = message_algorithm(message)
-        if name:
-            where.setdefault((file, line), {}).setdefault(kind, []).append((name, bits))
+        statement, path = config["_code"].at(file, line, column) if name else (None, ())
+        if statement:
+            where.setdefault(statement, {}).setdefault(kind, []).append((name, bits, path))
     return where
+
+
+def nearest(path, ciphers):
+    """The ciphers a mode or padding found at `path` belongs to: those it shares the innermost expression with, so that
+    two ciphers in one statement keep their own."""
+    def shared(other):
+        return next((i for i, (a, b) in enumerate(zip(path, other)) if a != b), min(len(path), len(other)))
+    best = max((shared(c) for c in ciphers), default=0)
+    return {c for c in ciphers if shared(c) == best}
 
 
 def asset(name, primitive, **fields):
@@ -137,28 +154,30 @@ def asset(name, primitive, **fields):
 
 
 def location_assets(kinds):
-    """The assets one source line stands for."""
+    """The assets one statement stands for."""
     out = []
-    ciphers = [cipher_parts(n) + (kind,) for kind in ("symmetric-encryption-algorithms", "authenticated-encryption-algorithms")
-               for n, _ in kinds.get(kind, [])]
-    modes = sorted({n.lower() for n, _ in kinds.get("block-cipher-mode", [])})
-    pads = sorted({n.lower() for n, _ in kinds.get("symmetric-padding-schemes", [])})
+    ciphers = [cipher_parts(n) + (kind, path) for kind in ("symmetric-encryption-algorithms", "authenticated-encryption-algorithms")
+               for n, _, path in kinds.get(kind, [])]
+    paths = {c[3] for c in ciphers}
+    modes = [(n.lower(), nearest(path, paths)) for n, _, path in kinds.get("block-cipher-mode", [])]
+    pads = [(n.lower(), nearest(path, paths)) for n, _, path in kinds.get("symmetric-padding-schemes", [])]
     seen = set()
-    for base, bits, kind in ciphers:
-        for mode in modes or [None]:
+    for base, bits, kind, path in ciphers:
+        padding = min((n for n, near in pads if path in near), default=None)
+        for mode in sorted({n for n, near in modes if path in near}) or [None]:
             if (base, bits, mode) in seen:
                 continue
             seen.add((base, bits, mode))
             label = "-".join(str(x) for x in (base, bits, mode.upper() if mode else None) if x)
             primitive = "ae" if kind.startswith("authenticated") or mode in ("gcm", "ccm") else "block-cipher"
-            out.append(asset(label, primitive, bits=bits, mode=mode, padding=pads[0] if pads else None))
-    for n, _ in kinds.get("hash-algorithms", []):
+            out.append(asset(label, primitive, bits=bits, mode=mode, padding=padding))
+    for n, _, _ in kinds.get("hash-algorithms", []):
         out.append(asset(hash_name(n), "hash"))
-    for n, _ in kinds.get("key-derivation", []):
+    for n, _, _ in kinds.get("key-derivation", []):
         out.append(asset(n.upper(), "kdf"))
-    for n, bits in kinds.get("elliptic-curve-algorithms", []):
+    for n, bits, _ in kinds.get("elliptic-curve-algorithms", []):
         out.append(asset(n.lower(), "signature", curve=n.lower(), bits=bits))
-    for n, _ in kinds.get("all-asymmetric-algorithms", []):
+    for n, _, _ in kinds.get("all-asymmetric-algorithms", []):
         if n.upper() not in ("SECP256R1", "SECP384R1", "SECP521R1") and not n.upper().startswith("SECP"):
             out.append(asset(n.upper(), "pke"))
     return out
@@ -173,12 +192,12 @@ def ref_for(prefix, key):
 
 
 def detected_assets(results, config):
-    """-> {identity: asset with its occurrences} merged across locations."""
+    """-> {identity: asset with its occurrences} merged across statements."""
     merged = {}
-    for (file, line), kinds in sorted(group_detections(results, config).items()):
+    for statement, kinds in sorted(group_detections(results, config).items(), key=lambda g: g[0].key()):
         for a in location_assets(kinds):
             entry = merged.setdefault(identity(a), {**a, "occurrences": [], "basis": "detected"})
-            entry["occurrences"].append((file, line))
+            entry["occurrences"].append(statement)
     return merged
 
 
@@ -195,41 +214,45 @@ def read_requirements(config):
     return pins
 
 
-def source_found(config, source):
-    """True when `source` ({file, contains | matches}) is still in the code."""
-    path = config["_root"] / source["file"]
-    if not path.is_file():
-        return False
-    text = path.read_text(encoding="utf-8", errors="replace")
-    if "matches" in source:
-        return re.search(source["matches"], text, re.M) is not None
-    return source["contains"] in text
+def quoted(source):
+    return repr(source.get("contains") or source.get("matches"))
 
 
-def line_of(config, source):
-    text = (config["_root"] / source["file"]).read_text(encoding="utf-8", errors="replace")
-    if "matches" in source:
-        found = re.search(source["matches"], text, re.M)
-        return text.count("\n", 0, found.start()) + 1 if found else 0
-    index = text.find(source["contains"])
-    return text.count("\n", 0, index) + 1 if index >= 0 else 0
+def resolve(config, source):
+    """`source` ({file, contains | matches, scope?, every?}) -> (the statements it means, what is wrong with it or None)."""
+    code, name = config["_code"], source["file"]
+    if not code.exists(name):
+        return [], f"{name} no longer contains {quoted(source)}: there is no such file"
+    everywhere = code.search(name, source.get("contains"), source.get("matches"))
+    found = [s for s in everywhere if source.get("scope") in (None, s.scope)]
+    if not found:
+        why = ""
+        if everywhere:
+            why = f" in scope {source['scope']}; it is in " + ", ".join(sorted({s.scope for s in everywhere}))
+        elif "contains" in source and source["contains"] in code.raw(name):
+            why = " in its code, only in a comment"
+        return [], f"{name} no longer contains {quoted(source)}{why}"
+    if len(found) > 1 and not source.get("every"):
+        listed = "".join(f"\n        line {s.line}, {s.scope or 'the file'}: {s.label}" for s in found[:8]) + ("\n        ..." if found[8:] else "")
+        return found, (f"{quoted(source)} is in {len(found)} statements of {name}: use a longer text, name its \"scope\", or say "
+                       f"\"every\": true to mean them all{listed}")
+    return found, None
 
 
 def entry_problems(config, entry):
     sources = entry.get("sources", [])
     out = [] if sources or entry.get("provided_by") == "platform" else [f"{entry['id']}: no source reference"]
-    out += [f"{entry['id']}: {src['file']} no longer contains {src.get('contains') or src.get('matches')!r}"
-            for src in sources if not source_found(config, src)]
+    out += [f"{entry['id']}: {wrong}" for wrong in (resolve(config, src)[1] for src in sources) if wrong]
     if PLACEHOLDER in json.dumps(entry):
         out.append(f"{entry['id']}: still has a {PLACEHOLDER}")
     return out
 
 
 def declared_problems(config, declared):
-    """What is wrong with the declarations themselves: a source that is gone, a missing source, an unreviewed TODO."""
+    """What is wrong with the declarations themselves: a source that is gone or ambiguous, a missing source, a TODO."""
     problems = [p for entry in declared["assets"] for p in entry_problems(config, entry)]
-    problems += [f"annotation {note['name']} in {note['file']}: the code it refers to is gone"
-                 for note in declared.get("annotations", []) if not source_found(config, note)]
+    problems += [f"annotation {note['name']}: {wrong}" for note, wrong in
+                 ((note, resolve(config, note)[1]) for note in declared.get("annotations", [])) if wrong]
     return problems
 
 
@@ -271,7 +294,7 @@ def covered(hit, declared, config, detected_files):
 
 def tripwire_problems(config, declared, detected):
     """`detected` None means no scanner ran: the modules a scanner would account for are then taken as accounted for."""
-    files = None if detected is None else {f for a in detected.values() for f, _ in a["occurrences"]}
+    files = None if detected is None else {s.file for a in detected.values() for s in a["occurrences"]}
     return [f"{file} uses {module}, which no declaration covers, no detection explains and no review excuses"
             for file, module in tripwire_hits(config) if not covered((file, module), declared, config, files)]
 
@@ -283,6 +306,21 @@ PROP = "cbom:"
 
 def props(**values):
     return [{"name": PROP + k.replace("_", "-"), "value": str(v)} for k, v in sorted(values.items()) if v not in (None, "")]
+
+
+def evidence(ref, found):
+    """One occurrence per statement. Its `bom-ref` is its identity (asset, file, scope, fingerprint, number); the line is
+    taken out again of the file that is committed (`without_lines`)."""
+    unique = sorted(set(found), key=lambda s: s.key())
+    return {"evidence": {"occurrences": [
+        {"bom-ref": f"{ref}@{s.file}#{s.scope}:{s.fingerprint}:{s.ordinal}", "location": s.file, "line": s.line,
+         **({"symbol": s.scope} if s.scope else {}), "additionalContext": s.label} for s in unique]}} if unique else {}
+
+
+def without_lines(comps):
+    for comp in comps:
+        for use in comp.get("evidence", {}).get("occurrences", []):
+            use.pop("line", None)
 
 
 def algorithm_component(a, ref, basis, extra_props, occurrences):
@@ -298,8 +336,7 @@ def algorithm_component(a, ref, basis, extra_props, occurrences):
             "cryptoProperties": {"assetType": "algorithm", "algorithmProperties": algo}}
     if a.get("description"):
         comp["description"] = a["description"]
-    if occurrences:
-        comp["evidence"] = {"occurrences": [{"location": f, **({"line": n} if n else {})} for f, n in sorted(set(occurrences))]}
+    comp.update(evidence(ref, occurrences))
     comp["properties"] = sorted(extra_props + props(basis=basis), key=lambda p: p["name"])
     return comp
 
@@ -312,8 +349,7 @@ def protocol_component(entry, ref, occurrences):
             "cryptoProperties": {"assetType": "protocol", "protocolProperties": proto}}
     if entry.get("description"):
         comp["description"] = entry["description"]
-    if occurrences:
-        comp["evidence"] = {"occurrences": [{"location": f, **({"line": n} if n else {})} for f, n in sorted(set(occurrences))]}
+    comp.update(evidence(ref, occurrences))
     return comp
 
 
@@ -325,25 +361,24 @@ def material_component(entry, ref, occurrences):
             "cryptoProperties": {"assetType": "related-crypto-material", "relatedCryptoMaterialProperties": mat}}
     if entry.get("description"):
         comp["description"] = entry["description"]
-    if occurrences:
-        comp["evidence"] = {"occurrences": [{"location": f, **({"line": n} if n else {})} for f, n in sorted(set(occurrences))]}
+    comp.update(evidence(ref, occurrences))
     return comp
 
 
 def absorb(entry, detected):
-    """The detected occurrences a declaration refines (matched by file and name) -> [(identity, (file, line))]."""
+    """The detected occurrences a declaration refines (matched by file and name) -> [(identity, statement)]."""
     taken = []
     for refine in entry.get("refines", []):
         for key, det in detected.items():
             if det["name"] == refine["name"]:
-                taken += [(key, occ) for occ in det["occurrences"] if occ[0] == refine["file"]]
+                taken += [(key, occ) for occ in det["occurrences"] if occ.file == refine["file"]]
     return taken
 
 
 def declared_component(entry, config, detected):
     """-> (component, [(identity, occurrence)] of detections it absorbed)."""
     ref = "decl:" + entry["id"]
-    occurrences = [(s["file"], line_of(config, s)) for s in entry.get("sources", []) if source_found(config, s)]
+    occurrences = [found for s in entry.get("sources", []) for found in resolve(config, s)[0]]
     absorbed = absorb(entry, detected)
     occurrences += [occ for _, occ in absorbed]
     kind = entry.get("assetType", "algorithm")
@@ -377,11 +412,13 @@ def library_components(config, declared):
 
 
 def annotate(comp, annotations, config):
-    """Say what each occurrence of a detected asset is for (`annotations` of the declarations)."""
-    for occ in comp.get("evidence", {}).get("occurrences", []):
-        for note in annotations:
-            if note["file"] == occ["location"] and note["name"] == comp["name"] and source_found(config, note):
-                occ["additionalContext"] = note["purpose"]
+    """Say what each occurrence of a detected asset is for (`annotations` of the declarations, each for its own statement)."""
+    for note in annotations:
+        if note["name"] == comp["name"]:
+            meant = {(s.file, f"{s.scope}:{s.fingerprint}:{s.ordinal}") for s in resolve(config, note)[0]}
+            for use in comp.get("evidence", {}).get("occurrences", []):
+                if (use["location"], use["bom-ref"].split("#", 1)[1]) in meant:
+                    use["additionalContext"] += ": " + note["purpose"]
 
 
 def build_components(config, declared, results):
@@ -389,11 +426,11 @@ def build_components(config, declared, results):
     comps, refs_for_id, absorbed_all = [], {}, set()
     for entry in declared["assets"]:
         comp, absorbed = declared_component(entry, config, detected)
-        absorbed_all.update((key, tuple(occ)) for key, occ in absorbed)
+        absorbed_all.update(absorbed)
         comps.append(comp)
         refs_for_id[entry["id"]] = comp["bom-ref"]
     for key, det in detected.items():
-        left = [occ for occ in det["occurrences"] if (key, tuple(occ)) not in absorbed_all]
+        left = [occ for occ in det["occurrences"] if (key, occ) not in absorbed_all]
         if left:
             comp = algorithm_component(det, ref_for("det", key), "detected", [], left)
             annotate(comp, declared.get("annotations", []), config)
@@ -427,8 +464,10 @@ def content_uuid(text):
     return str(uuid.UUID(int=n))
 
 
-def assemble(config, declared, results, tools, image_components=()):
+def assemble(config, declared, results, tools, image_components=(), lines=False):
     comps, refs_for_id = build_components(config, declared, results)
+    if not lines:
+        without_lines(comps)
     comps += list(image_components)
     libs = library_components(config, declared)
     graph = dependency_graph(config, declared, comps + libs, refs_for_id)
@@ -447,6 +486,113 @@ def assemble(config, declared, results, tools, image_components=()):
 
 def dump(bom):
     return json.dumps(bom, indent=2, ensure_ascii=False) + "\n"
+
+
+# ---- comparing with the committed file --------------------------------------------------------------------------------------
+
+
+def uses_of(bom):
+    """-> {(file, scope, fingerprint, number): {"assets": {names}, "label": text}}."""
+    out = {}
+    for comp in bom["components"]:
+        for use in comp.get("evidence", {}).get("occurrences", []):
+            mark, number = use["bom-ref"].rsplit(":", 2)[1:]
+            entry = out.setdefault((use["location"], use.get("symbol", ""), mark, int(number)), {"assets": set(), "label": ""})
+            entry["assets"].add(comp["name"])
+            entry["label"] = use["additionalContext"]
+    return out
+
+
+def predates_statements(bom):
+    return any("bom-ref" not in use for c in bom["components"] for use in c.get("evidence", {}).get("occurrences", []))
+
+
+def pair_up(gone, new, old, now):
+    """Match each use that went with the one that took its place -> [(kind, old key or None, new key or None)]. The same
+    statement elsewhere has moved; another statement in the same scope has changed (one for the same asset first)."""
+    tests = [("moved", lambda a, b: a[2] == b[2] and a[:2] != b[:2] and old[a]["assets"] & now[b]["assets"]),
+             ("changed", lambda a, b: a[:2] == b[:2] and a[2] != b[2] and old[a]["assets"] & now[b]["assets"]),
+             ("changed", lambda a, b: a[:2] == b[:2] and a[2] != b[2])]
+    pairs, gone, new = [], sorted(gone), sorted(new)
+    for kind, same in tests:
+        for a in list(gone):
+            b = next((b for b in new if same(a, b)), None)
+            if b:
+                pairs.append((kind, a, b))
+                gone.remove(a)
+                new.remove(b)
+    return pairs + [("removed", a, None) for a in gone] + [("added", None, b) for b in new]
+
+
+def use_differences(before, fresh, with_lines, root):
+    old, now = uses_of(before), uses_of(fresh)
+    lines = {use["bom-ref"].split("@", 1)[1]: use["line"] for c in (with_lines or {"components": []})["components"]
+             for use in c.get("evidence", {}).get("occurrences", [])}
+
+    def where(key):
+        return key[0] + (f", {key[1]}" if key[1] else "")
+
+    def shown(key):
+        """The statement as it is in the code now, when the lines are known."""
+        line = lines.get(f"{key[0]}#{key[1]}:{key[2]}:{key[3]}")
+        if not line:
+            return now[key]["label"]
+        text = (Path(root) / key[0]).read_text(encoding="utf-8-sig", errors="replace").split("\n")[line - 1].strip()
+        return f"line {line}: {text if len(text) <= 160 else now[key]['label']}"
+
+    def names(entry):
+        return ", ".join(sorted(entry["assets"]))
+
+    out = []
+    for kind, a, b in pair_up(old.keys() - now.keys(), now.keys() - old.keys(), old, now):
+        twin = " (one of several identical statements)" if any(k[3] > 1 for k in (a, b) if k) and kind in ("added", "removed") else ""
+        if kind in ("added", "removed"):
+            key, side = (b, now) if b else (a, old)
+            out.append(f"{kind:8} {names(side[key])} in {where(key)}{twin}\n         {shown(b) if b else old[a]['label']}")
+        else:
+            place = f"from {where(a)} to {where(b)}" if kind == "moved" else f"in {where(b)}"
+            what = names(old[a]) if old[a]["assets"] == now[b]["assets"] else f"{names(old[a])} -> {names(now[b])}"
+            was = "" if kind == "moved" else f"was: {old[a]['label']} [{a[2]}]\n         now: "
+            out.append(f"{kind:8} {what} {place}\n         {was}{shown(b)}" + ("" if kind == "moved" else f" [{b[2]}]"))
+    out += [f"changed  {names(old[k])} -> {names(now[k])} for the same statement in {where(k)}\n         {shown(k)}"
+            for k in sorted(old.keys() & now.keys()) if old[k]["assets"] != now[k]["assets"]]
+    return out
+
+
+def asset_differences(before, fresh):
+    """Assets, libraries and tools that differ in anything but where they are used."""
+    def by_ref(bom):
+        tools = {f"tool {t['name']}": t for t in bom["metadata"].get("tools", {}).get("components", [])}
+        return tools | {c["bom-ref"]: {k: v for k, v in c.items() if k != "evidence"} for c in bom["components"]}
+
+    def purposes(bom):
+        return {use["bom-ref"]: (c["name"], use["additionalContext"]) for c in bom["components"]
+                for use in c.get("evidence", {}).get("occurrences", [])}
+
+    def called(ref, comp):
+        return f"{comp['name']} {comp.get('version', '')}".strip() + (" (tool)" if ref.startswith("tool ") else f" ({ref})")
+
+    old, now, out = by_ref(before), by_ref(fresh), []
+    out += [f"removed  asset {called(r, old[r])}" for r in sorted(old.keys() - now.keys())]
+    out += [f"added    asset {called(r, now[r])}" for r in sorted(now.keys() - old.keys())]
+    out += [f"changed  asset {called(r, now[r])}: " + ", ".join(sorted(k for k in old[r].keys() | now[r].keys() if old[r].get(k) != now[r].get(k)))
+            for r in sorted(old.keys() & now.keys()) if old[r] != now[r]]
+    was, are = purposes(before), purposes(fresh)
+    return out + [f"changed  the note on {are[r][0]} at {r.split('@', 1)[1]}: {are[r][1]}" for r in sorted(was.keys() & are.keys()) if was[r] != are[r]]
+
+
+def differences(before, fresh, with_lines, root):
+    """What differs between the committed CBOM and a fresh one, in words; [] when they are the same."""
+    if before == fresh:
+        return []
+    if not before.get("components") and fresh["components"] or "metadata" not in before:
+        return ["the committed CBOM is missing or empty: write it with run.sh"]
+    if predates_statements(before):
+        return ["the committed CBOM was written by an older cbom-kit, which recorded line numbers: write it again once with run.sh"]
+    out = use_differences(before, fresh, with_lines, root) + asset_differences(before, fresh)
+    if not out:
+        out = [f"changed  {k}" for k in sorted(before.keys() | fresh.keys()) if k != "serialNumber" and before.get(k) != fresh.get(k)]
+    return out or ["the committed CBOM was edited by hand: its serial number does not match its content"]
 
 
 # ---- image ---------------------------------------------------------------------------------------------------------------
@@ -626,7 +772,7 @@ def cmd_build(args):
         extra += load_json(args.image_scan)["components"]
     if args.image_probe:
         extra += probe_components(load_json(args.image_probe))
-    bom = assemble(config, declared, results, read_tools(config), extra)
+    bom = assemble(config, declared, results, read_tools(config), extra, args.lines)
     out = Path(args.output) if args.output else project_path(config, "output")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(dump(bom), encoding="utf-8")
@@ -648,6 +794,20 @@ def cmd_check(args):
         print("FAIL ", p)
     print(f"check: {len(problems)} problems")
     return 1 if problems else 0
+
+
+def cmd_compare(args):
+    config = load_config(args.config)
+    path = project_path(config, "output")
+    try:
+        committed = load_json(path)
+    except (OSError, ValueError):
+        committed = {}
+    said = differences(committed, load_json(args.fresh), load_json(args.lines_from) if args.lines_from else None, config["_root"])
+    for line in said:
+        print(line)
+    print(f"compare: {len(said)} differences from the committed {config['output']}")
+    return 1 if said else 0
 
 
 def cmd_gate(args):
@@ -681,7 +841,7 @@ def parser():
     top = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     top.add_argument("--version", action="version", version=f"cbom-kit {kit_version()}")
     sub = top.add_subparsers(dest="command", required=True)
-    for name, func in (("build", cmd_build), ("check", cmd_check), ("gate", cmd_gate), ("validate", cmd_validate),
+    for name, func in (("build", cmd_build), ("check", cmd_check), ("compare", cmd_compare), ("gate", cmd_gate), ("validate", cmd_validate),
                        ("image-fold", cmd_image_fold), ("config-get", cmd_config_get)):
         p = sub.add_parser(name)
         p.set_defaults(func=func)
@@ -691,8 +851,12 @@ def parser():
             p.add_argument("--sarif", required=name == "build")
         if name == "build":
             p.add_argument("--output")
+            p.add_argument("--lines", action="store_true", help="add line numbers (for a release; never for the committed file)")
             p.add_argument("--image-scan")
             p.add_argument("--image-probe")
+        if name == "compare":
+            p.add_argument("--fresh", required=True)
+            p.add_argument("--lines-from", help="the same CBOM built with --lines, to say where a use is now")
         if name == "gate":
             p.add_argument("--cbom")
             p.add_argument("--update-baseline", action="store_true")

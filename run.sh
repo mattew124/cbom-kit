@@ -2,7 +2,8 @@
 # Builds, checks and gates a project's CBOM. The same script runs on a workstation and in CI.
 #
 #   run.sh                      scan, write the CBOM named in the config, check it, apply the gate
-#   run.sh --check              as above, but write nothing: fail if the committed CBOM is out of date
+#   run.sh --check              as above, but write nothing: fail and name each use of cryptography that changed
+#                               since the committed CBOM (code that only moved is not a change)
 #   run.sh --update-baseline    rewrite the baseline of accepted findings (then write a justification for each new one)
 #   run.sh --image REF          also scan a container image (needs docker) and write a second CBOM that includes it
 #   --config FILE               the project's config (default cbom/config.json)
@@ -22,7 +23,7 @@ while [ $# -gt 0 ]; do
     --update-baseline) update=1; shift ;;
     --image) image="$2"; shift 2 ;;
     --version) python3 -I "$here/cbom.py" --version; exit 0 ;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
     *) echo "cbom: unknown option $1" >&2; exit 2 ;;
   esac
 done
@@ -47,6 +48,8 @@ mapfile -t queries < <(cfg codeql.queries)
 committed="$(cfg output)"
 fresh="$work/cbom.cdx.json"
 python3 -I "$tool" build --config "$config" --sarif "$work/codeql.sarif" --output "$fresh"
+# The same with line numbers: for people and releases. Never committed, never compared.
+python3 -I "$tool" build --config "$config" --sarif "$work/codeql.sarif" --output "$work/cbom-lines.cdx.json" --lines >/dev/null
 
 if [ -n "$image" ]; then
   theia="$(cfg image.theia)"; script="$(cfg image.probe)"
@@ -60,7 +63,7 @@ if [ -n "$image" ]; then
   docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges -v "$PWD/$script:/probe.py:ro" \
     --entrypoint python "$image" /probe.py >"$work/probe.json"
   rm -f "$work/image.tar"
-  python3 -I "$tool" build --config "$config" --sarif "$work/codeql.sarif" --output "$work/cbom-image.cdx.json" \
+  python3 -I "$tool" build --config "$config" --sarif "$work/codeql.sarif" --output "$work/cbom-image.cdx.json" --lines \
     --image-scan "$work/image-fold.json" --image-probe "$work/probe.json"
 fi
 
@@ -84,7 +87,8 @@ fi
 [ "$status" = 0 ] || { echo "cbom: not clean (see the FAIL and new lines above)" >&2; exit 1; }
 
 if [ "$check" = 1 ]; then
-  diff -u "$committed" "$fresh" >"$work/cbom.diff" || { echo "cbom: $committed is out of date; run it and commit the result" >&2; head -60 "$work/cbom.diff" >&2; exit 1; }
+  python3 -I "$tool" compare --config "$config" --fresh "$fresh" --lines-from "$work/cbom-lines.cdx.json" >"$work/compare.txt" ||
+    { echo "cbom: $committed is out of date; run it and commit the result" >&2; cat "$work/compare.txt" >&2; exit 1; }
   echo "cbom: $committed is current"
 else
   cp "$fresh" "$committed"
