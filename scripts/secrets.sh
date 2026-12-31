@@ -20,4 +20,8 @@ if command -v gitleaks >/dev/null && gitleaks version | grep -q '8\.30\.1'; then
   exec gitleaks "${args[@]}" .
 fi
 command -v docker >/dev/null || { echo "secrets: needs gitleaks 8.30.1 or docker" >&2; exit 1; }
-exec docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD":/repo -w /repo "$IMAGE" "${args[@]}" /repo
+# A worktree's repository is outside the folder: without it gitleaks finds no commits, and says "no leaks".
+mounts=(-v "$PWD":/repo)
+common="$(git rev-parse --path-format=absolute --git-common-dir)"
+[ "$common" = "$PWD/.git" ] || mounts+=(-v "$common:$common:ro")
+exec docker run --rm --network none --user "$(id -u):$(id -g)" "${mounts[@]}" -w /repo "$IMAGE" "${args[@]}" /repo

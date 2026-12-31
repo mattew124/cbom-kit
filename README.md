@@ -14,7 +14,7 @@ Every asset says where it came from (`cbom:basis`):
 
 | Basis | Meaning |
 |---|---|
-| `detected` | CodeQL found it at a file and line |
+| `detected` | CodeQL found it, in the statement given |
 | `declared` | A reviewed entry in `declared.json`. For what scanners miss: JWT signing, random numbers, TLS clients and their settings, database transport, what a proxy or platform provides. Each entry names the file and text that shows it |
 | `declared+detected` | Both agree |
 | `image` | From a container image scan: the CA store (summarised in one asset), TLS library versions and defaults |
@@ -25,7 +25,7 @@ In our own trials CodeQL's inventory found the most of any open tool, but not ev
 
 ```text
 ./run.sh                        scan, write the CBOM, check, gate, validate
-./run.sh --check                write nothing; fail if the committed CBOM is out of date (what CI runs)
+./run.sh --check                write nothing; fail, naming each changed use, if the committed CBOM is out of date (what CI runs)
 ./run.sh --image REF            also scan a container image (needs docker); writes a second CBOM including it
 ./run.sh --update-baseline      add new findings to the baseline, each with a TODO to replace by a real reason
 ./run.sh --version
@@ -35,12 +35,30 @@ Run from the project's root. Needs `python3`, CodeQL (`CODEQL=/path/to/codeql`, 
 
 The output has no timestamp and a content-derived serial number, and is sorted, so a diff shows only real change.
 
+## How a use is identified
+
+By what the code is, not where it sits. Each entry in `evidence.occurrences` has:
+
+| Field | Holds |
+|---|---|
+| `location` | The file |
+| `symbol` | The enclosing scope, such as `Box.seal`, or `<module>`. Absent for a file that is not Python |
+| `additionalContext` | The statement in short, made of names only (no literals), then the purpose if there is an annotation |
+| `bom-ref` | `<asset>@<file>#<scope>:<fingerprint>:<number>`. The number tells identical statements in one scope apart |
+
+The **fingerprint** is a hash of the syntax tree of the smallest statement around the use; for `if`, `with`, `for`, `def` and the like, of the header only. So `--check` passes when code moves within a file, or is re-indented, re-wrapped or commented. It fails when a use is added or removed, its statement changes in any way, or it moves to another file or scope (renaming the function it is in counts). It is the same on every supported Python version; a file the running Python cannot parse is an error.
+
+In a **file that is not Python** the fingerprint covers the words and symbols of the line, whatever the spacing. On a line of more than 200 characters (minified code) it covers the 20 on each side of the match, so an unrelated change far along the line does not count, and a new version of a bundled library usually does.
+
+There are **no line numbers** in the committed file. `.dev/cbom/cbom-lines.cdx.json` is the same CBOM with them, made fresh on every run, for people and for releases. It has its own serial number and is never compared.
+
 ## What a project supplies
 
 Three small files, usually under `cbom/` (see `cbom/` in this repository, which the kit runs on itself):
 
 * `config.json`: which files are the project's own (`source.include` / `exclude`), its requirements files, the CodeQL bundle and queries, extra modules for the tripwire (`tripwire.modules`, added to the kit's list) and `tripwire.reviewed` entries (`file`, `module`, `reason`) for a file that imports a module without needing an entry (say, only an exception class). For image mode: `image.theia` (a digest-pinned CBOMkit-theia reference) and `image.probe` (a script run inside the image that prints JSON).
 * `declared.json`: reviewed assets (`id`, `name`, `primitive`, `bits`, `mode`, `purpose`, `use`, `sources`, `refines`, ...), per-occurrence `annotations`, and a review of every direct `dependencies` entry (does it do cryptography, and which assets does it provide?).
+  A source or annotation names a `file` and the text to find there: `contains` (white space does not matter) or `matches` (a regular expression). Comments are not searched. The text must be in **one statement**; if it is in several, the check fails and lists them. Use a longer text, add `"scope": "Box.seal"`, or `"every": true` to mean all of them.
 * `baseline.json`: accepted findings, each with a justification. A `TODO` justification fails.
 
 ## The gate
@@ -52,7 +70,7 @@ Rules: weak hash, weak cipher, weak mode, small key, weak curve, old protocol ve
 Pin one version in one file, `cbom/kit.ref`: a commit SHA, then a comment with the release.
 
 ```text
-<40-character commit sha>  # v0.1.0
+<40-character commit sha>  # v0.2.0
 ```
 
 **Locally** (a Makefile target that fetches that exact commit into `.dev/`):
@@ -70,16 +88,26 @@ cbom: ## Write cbom/cbom.cdx.json, check it and gate (cbom-kit, pinned in cbom/k
 ```yaml
 jobs:
   cbom:
-    uses: mattew124/cbom-kit/.github/workflows/cbom.yml@<sha>   # v0.1.0
+    uses: mattew124/cbom-kit/.github/workflows/cbom.yml@<sha>   # v0.2.0
     permissions: {contents: read, packages: read}
     with: {image: "", check: true}      # image: scan this too (build-image: true builds ./Dockerfile)
 ```
 
-It reads `cbom/kit.ref`, installs CodeQL and cyclonedx-cli with their checksums verified, runs `run.sh --check`, and uploads the CBOM as the artifact `cbom`. Attesting the file and attaching it to a release stay in the caller, which knows its own image. A test in the project should assert that the workflow's `@<sha>` and `cbom/kit.ref` agree. A private repository with no Actions minutes can run `make cbom` from a pre-push hook instead; nothing in the kit needs GitHub.
+It reads `cbom/kit.ref`, installs CodeQL and cyclonedx-cli with their checksums verified, runs `run.sh --check`, and uploads the CBOM, with line numbers, as the artifact `cbom`. Attesting the file and attaching it to a release stay in the caller, which knows its own image. A test in the project should assert that the workflow's `@<sha>` and `cbom/kit.ref` agree. A private repository with no Actions minutes can run `make cbom` from a pre-push hook instead; nothing in the kit needs GitHub.
 
 ## Versions
 
 Releases are tags `vMAJOR.MINOR.PATCH`; the `VERSION` file says which, and the tool records it in each CBOM (`metadata.tools`). A change to the output of an unchanged project is at least a minor bump. A new release is picked up in a project by changing `cbom/kit.ref`, so Dependabot-style bumps are one line. See [CHANGELOG.md](CHANGELOG.md).
+
+### Upgrading to 0.2.0
+
+The CBOM's format changed, so write it again once, in the same commit as the new pin:
+
+1. Put the new commit in `cbom/kit.ref` (and in the workflow's `uses:` line, if you have one).
+2. Run `make cbom`. If it says a declaration's text is in several statements, settle each one (see "What a project supplies") and run it again.
+3. Commit `cbom/`. `baseline.json` stays as it is.
+
+Anything of yours that reads `line` from the committed CBOM must read `.dev/cbom/cbom-lines.cdx.json`, or the `cbom` artifact, instead.
 
 ## Development
 

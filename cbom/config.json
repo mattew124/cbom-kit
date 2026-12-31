@@ -2,7 +2,8 @@
   "name": "cbom-kit",
   "source": {
     "include": [
-      "cbom.py"
+      "cbom.py",
+      "statements.py"
     ],
     "exclude": []
   },

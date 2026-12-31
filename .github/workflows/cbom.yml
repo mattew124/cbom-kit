@@ -3,7 +3,7 @@
 #
 #   jobs:
 #     cbom:
-#       uses: mattew124/cbom-kit/.github/workflows/cbom.yml@<sha>   # v0.1.0
+#       uses: mattew124/cbom-kit/.github/workflows/cbom.yml@<sha>   # v0.2.0
 #
 # Which kit version runs is the line in the project's cbom/kit.ref (a commit SHA, then a comment with the version), the
 # same line `make cbom` uses locally, so a laptop and CI always run the same code. Attesting the file and attaching it to
@@ -138,7 +138,7 @@ jobs:
           [ -z "$IMAGE" ] || args+=(--image "$IMAGE")
           "$KIT/run.sh" "${args[@]}"
           mkdir -p cbom-out
-          cp "$(python3 -I "$KIT/cbom.py" config-get --config "$CONFIG" output)" cbom-out/cbom-source.cdx.json
+          cp .dev/cbom/cbom-lines.cdx.json cbom-out/cbom-source.cdx.json   # the committed CBOM plus today's line numbers
           [ -z "$IMAGE" ] || cp .dev/cbom/cbom-image.cdx.json cbom-out/cbom-image.cdx.json
           for f in cbom-out/*.cdx.json; do
             jq -r --arg f "$f" '"\($f): \([.components[] | select(.type == "cryptographic-asset")] | length) cryptographic assets"' "$f"
