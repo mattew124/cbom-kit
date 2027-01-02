@@ -53,7 +53,7 @@ def setup(tmp_path, checks, annotation="", make_check_passes=True):
     (data / "checks.json").write_text(json.dumps(checks))
     (data / "annotation.txt").write_text(annotation)
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_DIR": str(data), "SHIP_POLL_SECONDS": "1",
-           "SHIP_WAIT_SECONDS": "3"}
+           "SHIP_WAIT_SECONDS": "3", "SHIP_QUEUED": "1"}
     return work, env, data
 
 
@@ -99,3 +99,14 @@ def test_billing_fallback_still_fails_when_make_check_fails(tmp_path):
     work, env, data = setup(tmp_path, [job("fail")], annotation="spending limit needs to be increased", make_check_passes=False)
     out = ship(work, env)
     assert out.returncode == 1 and not (data / "merged.log").exists()
+
+
+def test_takes_its_turn_in_the_machines_ship_queue_when_there_is_one(tmp_path):
+    work, env, data = setup(tmp_path, [])
+    stub = tmp_path / "bin" / "ship-queue"
+    stub.write_text('#!/bin/sh\necho "ship-queue $*"\n')
+    stub.chmod(0o755)
+    del env["SHIP_QUEUED"]
+    r = subprocess.run([ROOT / "scripts" / "ship.sh", "1"], cwd=work, env=env, capture_output=True, text=True)
+    assert r.stdout == f"ship-queue --dir {ROOT / 'scripts'} --pr 1 -- {ROOT / 'scripts' / 'ship.sh'} 1\n", r.stderr
+    assert not (data / "merged.log").exists()
