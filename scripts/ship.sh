@@ -13,6 +13,10 @@ set -Eeuo pipefail
 die() { echo "ship: $*" >&2; exit 1; }
 if [ $# -ne 1 ] || ! [[ "$1" =~ ^[0-9]+$ ]]; then die "usage: scripts/ship.sh <pull request number>"; fi
 pr="$1"
+# One merge at a time across checkouts, where the machine has a queue for it.
+if [ -z "${SHIP_QUEUED:-}" ] && command -v ship-queue >/dev/null 2>&1; then
+    exec ship-queue --dir "$(dirname "$0")" --pr "$pr" -- "$0" "$@"
+fi
 wait_for="${SHIP_WAIT_SECONDS:-1800}" poll="${SHIP_POLL_SECONDS:-20}"
 
 info="$(gh pr view "$pr" --json state,isDraft,baseRefName,headRefOid,reviewDecision,headRefName)"
